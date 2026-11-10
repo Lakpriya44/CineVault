@@ -10,6 +10,10 @@ if (missing.length > 0) {
   );
 }
 
+if (Buffer.byteLength(process.env.JWT_SECRET ?? '', 'utf8') < 32) {
+  throw new Error('JWT_SECRET must be at least 32 bytes long.');
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port: Number(process.env.PORT) || 5000,
