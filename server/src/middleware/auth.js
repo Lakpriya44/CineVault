@@ -17,6 +17,12 @@ export async function requireAuth(req, res, next) {
     return res.status(401).json({ message: 'Your session is no longer valid. Sign in again.' });
   }
 
+  if (!/^[a-f\d]{24}$/i.test(String(payload.sub))) {
+    return res.status(401).json({
+      message: 'Your session is no longer valid. Sign in again.',
+    });
+  }
+
   const user = await User.findById(payload.sub);
   if (!user) {
     return res.status(401).json({ message: 'Sign in to continue.' });

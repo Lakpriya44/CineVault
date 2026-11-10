@@ -3,7 +3,22 @@ import { env } from '../config/env.js';
 
 export const COOKIE_NAME = 'cv_token';
 
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+function expirationToMilliseconds(value) {
+  const match = /^(\d+)(s|m|h|d)$/i.exec(String(value));
+
+  if (!match) {
+    throw new Error('Invalid JWT_EXPIRES_IN format.');
+  }
+
+  const units = {
+    s: 1000,
+    m: 60000,
+    h: 3600000,
+    d: 86400000,
+  };
+
+  return Number(match[1]) * units[match[2].toLowerCase()];
+}
 
 export function signToken(user) {
   return jwt.sign({ role: user.role }, env.jwtSecret, {
@@ -21,7 +36,7 @@ const cookieOptions = {
 };
 
 export function setAuthCookie(res, token) {
-  res.cookie(COOKIE_NAME, token, { ...cookieOptions, maxAge: SEVEN_DAYS_MS });
+  res.cookie(COOKIE_NAME, token, { ...cookieOptions, maxAge: expirationToMilliseconds(env.jwtExpiresIn) });
 }
 
 export function clearAuthCookie(res) {

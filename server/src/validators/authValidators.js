@@ -10,9 +10,9 @@ export function validateRegistration({ username, email, password } = {}) {
   if (typeof email !== 'string' || !EMAIL_PATTERN.test(email.trim())) {
     errors.email = 'Enter a valid email address.';
   }
-  if (typeof password !== 'string' || password.length < 8) {
+  if (typeof password !== 'string' || Buffer.byteLength(password, 'utf8') < 8) {
     errors.password = 'Use at least 8 characters.';
-  } else if (password.length > 72) {
+  } else if (Buffer.byteLength(password, 'utf8') > 72) {
     // bcrypt only uses the first 72 bytes of a password.
     errors.password = 'Use 72 characters or fewer.';
   }
