@@ -1,8 +1,13 @@
 import User from '../models/User.js';
+import bcrypt from 'bcryptjs';
 import { validateRegistration, validateLogin } from '../validators/authValidators.js';
 import { signToken, setAuthCookie, clearAuthCookie } from '../utils/token.js';
 
 const FIELD_LABELS = { username: 'username', email: 'email address' };
+const DUMMY_PASSWORD_HASH = await bcrypt.hash(
+  'not-a-real-user-password',
+  12
+);
 
 // POST /api/auth/register
 export async function register(req, res) {
@@ -39,7 +44,9 @@ export async function login(req, res) {
 
   const username = req.body.username.trim().toLowerCase();
   const user = await User.findOne({ username }).select('+password');
-  const passwordMatches = user ? await user.comparePassword(req.body.password) : false;
+  const passwordMatches = user
+  ? await user.comparePassword(req.body.password)
+  : await bcrypt.compare(req.body.password, DUMMY_PASSWORD_HASH);
 
   // Same message for "no such user" and "wrong password" so usernames can't be probed.
   if (!passwordMatches) {
