@@ -2,57 +2,38 @@ services:
   mongodb:
     image: mongo:8.0
     restart: unless-stopped
-    environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?Set MONGO_ROOT_USERNAME}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD}
     volumes:
       - mongodb_data:/data/db
     healthcheck:
-      test:
-        - CMD
-        - mongosh
-        - --quiet
-        - --eval
-        - db.adminCommand('ping').ok
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
       interval: 10s
       timeout: 5s
       retries: 5
 
   backend:
     build:
-      context: ./server
+      context: ./Backend
     restart: unless-stopped
     environment:
       NODE_ENV: production
       PORT: 5000
-      MONGODB_URI: mongodb://${MONGO_ROOT_USERNAME}:${MONGO_ROOT_PASSWORD}@mongodb:27017/cinevault?authSource=admin
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      MONGODB_URI: mongodb://mongodb:27017/CineVault
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in root .env}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
-      CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost:8080}
-      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      CLIENT_ORIGIN: http://localhost:8081
+      COOKIE_SECURE: "false"
     depends_on:
       mongodb:
         condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - fetch('http://127.0.0.1:5000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 15s
 
   frontend:
     build:
-      context: ./client
+      context: ./Frontend
     restart: unless-stopped
     ports:
-      - "8080:80"
+      - "8081:80"
     depends_on:
-      backend:
-        condition: service_healthy
+      - backend
 
 volumes:
   mongodb_data:

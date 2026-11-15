@@ -5,7 +5,7 @@
 **/dist/
 **/.vite/
 
-# Environment files and secrets
+# Environment files
 .env
 .env.*
 !.env.example
@@ -13,15 +13,11 @@
 **/.env.*
 !**/.env.example
 
-# Uploads and local data
-**/uploads/
-**/data/
-
 # Logs
 *.log
 npm-debug.log*
 
-# OS and IDE
+# OS and editor files
 .DS_Store
 Thumbs.db
 .vscode/
