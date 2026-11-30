@@ -1,98 +1,120 @@
 # CineVault
 
-Film catalog and review web app. React + Vite frontend, Node.js + Express backend, MongoDB database.
+Film catalog and rating web app. React + Vite frontend, Node.js + Express backend, MongoDB database.
 
-**Current stage:** login page. Users can register, sign in with their username and password, and reach a placeholder home page. The film catalog, reviews and watchlist are added in later stages.
+**Current stage:** users can create an account, sign in, browse a preset list of films, open a film, give it 1–5 stars and leave a comment. Other users' ratings and comments show on the film page, and the film's average rating updates automatically.
 
 ## Requirements
 
 - Node.js 20.19 or newer (22 LTS recommended)
-- MongoDB running locally on port 27017. If you use Docker, this starts one:
+- MongoDB on port 27017 for local development:
 
   ```bash
-  docker run -d --name cinevault-mongo -p 27017:27017 mongo:7
+  docker run -d --name cinevault-mongo -p 27017:27017 mongo:8.0
   ```
 
-## Run it
+## Run it locally
 
 Open two terminals from the project root.
 
 **1. Backend**
 
 ```bash
-cd server
-cp .env.example .env      # then set JWT_SECRET to a long random string
+cd Backend
+cp .env.example .env      # then set JWT_SECRET to a long random string (32+ bytes)
 npm install
 npm run dev               # http://localhost:5000
 ```
 
+The 12 preset films are added to the database automatically the first time the backend starts.
+
 **2. Frontend**
 
 ```bash
-cd client
+cd Frontend
 npm install
 npm run dev               # http://localhost:5173
 ```
 
-Open http://localhost:5173. The root address redirects to the login page. Choose **Create an account**, register, then sign in with the same username and password.
+Open http://localhost:5173, choose **Create an account**, then pick a film and rate it.
+
+## Run with Docker Compose
+
+```bash
+cp .env.example .env      # then set JWT_SECRET (at least 32 bytes)
+docker compose up --build
+```
+
+Open http://localhost:8081. MongoDB is only reachable inside the Compose network.
+
+## What users can do
+
+- **Archive** (`/`): browse films, filter by genre, search by title or director, sort by newest, highest rated, most reviewed or A–Z.
+- **Film page** (`/films/:id`): see the synopsis, average rating and every review. Post one review per film; edit or delete it later.
+- **My reviews** (`/my-reviews`): the films you have rated.
 
 ## Folder structure
 
 ```
 cinevault/
-├── client/                      React + Vite frontend
-│   ├── public/
-│   │   ├── favicon.svg
-│   │   └── videos/              background.mp4, background.webm, poster.jpg
+├── Frontend/                    React + Vite
 │   ├── src/
-│   │   ├── api/                 fetch wrapper and auth API calls
-│   │   ├── components/          AuthLayout, VideoBackground, TextField, route guards
+│   │   ├── api/                 fetch wrapper, auth and film API calls
+│   │   ├── components/          Layout (sidebar), Poster, Stars, route guards
 │   │   ├── context/             AuthContext (current user, login, logout)
-│   │   ├── pages/               LoginPage, RegisterPage, HomePage, NotFoundPage
-│   │   ├── utils/               form validation
+│   │   ├── pages/               LoginPage, FilmsPage, FilmPage, NotFoundPage
+│   │   ├── styles/              styles.css, login.css, responsive.css, app.css
 │   │   ├── App.jsx              routes
 │   │   ├── main.jsx             entry point
-│   │   └── index.css            design tokens and base styles
+│   │   └── index.css            imports the style files
+│   ├── Dockerfile
+│   ├── nginx.conf               serves the build and proxies /api to the backend
 │   ├── index.html
 │   ├── vite.config.js           dev server + /api proxy to the backend
 │   └── package.json
-├── server/                      Express backend
+├── Backend/                     Express API
 │   ├── src/
 │   │   ├── config/              env.js (settings), db.js (MongoDB connection)
-│   │   ├── controllers/         request handlers
+│   │   ├── controllers/         authController, filmController
+│   │   ├── data/                films.js (preset film list)
 │   │   ├── middleware/          auth guard, error handling
-│   │   ├── models/              Mongoose models (User)
-│   │   ├── routes/              route definitions
-│   │   ├── utils/               token and cookie helpers
+│   │   ├── models/              User, Film, Review
+│   │   ├── routes/              authRoutes, filmRoutes
+│   │   ├── utils/               token helpers, seedFilms
 │   │   ├── validators/          request validation
 │   │   ├── app.js               Express app setup
-│   │   └── server.js            starts DB connection and HTTP server
+│   │   └── server.js            connects DB, seeds films, starts HTTP server
 │   ├── .env.example
+│   ├── Dockerfile
 │   └── package.json
+├── .env.example                 variables for Docker Compose
 ├── .gitignore
+├── compose.yaml                 MongoDB + backend + frontend (nginx)
 └── README.md
 ```
 
-New features follow the same pattern: a model in `models/`, handlers in `controllers/`, and a file in `routes/` that `app.js` mounts under `/api`.
+To add films, edit `Backend/src/data/films.js` and restart the backend. Missing titles are inserted; existing ones are left alone.
 
 ## API
 
-| Method | Endpoint             | Purpose                                       |
-| ------ | -------------------- | --------------------------------------------- |
-| GET    | `/api/health`        | Health check                                  |
-| POST   | `/api/auth/register` | Create an account (username, email, password) |
-| POST   | `/api/auth/login`    | Sign in (username, password)                  |
-| POST   | `/api/auth/logout`   | Sign out                                      |
-| GET    | `/api/auth/me`       | Current user (requires a session)             |
+All film endpoints need a signed-in session.
+
+| Method | Endpoint                    | Purpose                                                                       |
+| ------ | --------------------------- | ----------------------------------------------------------------------------- |
+| GET    | `/api/health`               | Health check                                                                  |
+| POST   | `/api/auth/register`        | Create an account (username, email, password)                                 |
+| POST   | `/api/auth/login`           | Sign in (username or email, and password)                                     |
+| POST   | `/api/auth/logout`          | Sign out                                                                      |
+| GET    | `/api/auth/me`              | Current user                                                                  |
+| GET    | `/api/films`                | All films with average rating and your own rating                             |
+| GET    | `/api/films/:id`            | One film with all its reviews                                                 |
+| POST   | `/api/films/:id/reviews`    | Rate and comment (`rating` 1–5, optional `comment`); posting again edits it   |
+| DELETE | `/api/films/:id/reviews/me` | Delete your review                                                            |
 
 Passwords are hashed with bcrypt. The session is a JWT stored in an httpOnly cookie, so page scripts cannot read it.
 
-## Background video
-
-`client/public/videos/` holds a generated placeholder loop. To use your own footage, replace `background.mp4` (H.264) and `poster.jpg`, keeping the same file names. `background.webm` is a fallback for browsers without H.264; replace it too, or delete it and its `<source>` line in `client/src/components/VideoBackground.jsx`. Short, dark, muted loops under about 5 MB work best. The login window darkens the video, so most footage stays readable.
-
-## Notes for later stages
+## Notes
 
 - `COOKIE_SECURE` must stay `false` while the app is served over plain HTTP (for example on a lab machine) and can be set to `true` once HTTPS is in place.
-- Under Docker Compose, set `MONGODB_URI` to the database service name and `VITE_PROXY_TARGET` to the backend service URL.
-- The `/api/health` endpoint is ready for container health checks and the Jenkins pipeline.
+- The login page background photo loads from Unsplash. Without internet it falls back to a dark green gradient.
+- `/api/health` is ready for container health checks and the Jenkins pipeline.

@@ -1,15 +1,24 @@
 # Dependencies
-node_modules/
+**/node_modules/
 
 # Build output
-dist/
+**/dist/
+**/.vite/
 
-# Secrets: never commit real values. Commit .env.example instead.
+# Environment files
 .env
 .env.*
 !.env.example
+**/.env
+**/.env.*
+!**/.env.example
 
-# Logs and OS files
+# Logs
 *.log
+npm-debug.log*
+
+# OS and editor files
 .DS_Store
 Thumbs.db
+.vscode/
+.idea/

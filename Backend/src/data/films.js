@@ -1,0 +1,15 @@
+// Preset catalog. Inserted on server start if a title is not in the database yet.
+export const films = [
+  { title: 'The Long Goodbye', year: 1973, director: 'Robert Altman', genre: 'Noir', runtime: 112, accent: '#c5a46d', poster: 'NOIR / 73', description: 'A private eye drifts through a sun-bleached Los Angeles that has forgotten how to be honest.' },
+  { title: 'Chungking Express', year: 1994, director: 'Wong Kar-wai', genre: 'Romance', runtime: 102, accent: '#ef7257', poster: 'HK / 94', description: 'Two lonely cops cross paths with two magnetic women in a city moving too quickly to notice.' },
+  { title: 'Jeanne Dielman', year: 1975, director: 'Chantal Akerman', genre: 'Drama', runtime: 201, accent: '#b9c9c2', poster: 'HOME / 75', description: 'Three days in the life of a Brussels widow, observed with radical patience and precision.' },
+  { title: 'Paris, Texas', year: 1984, director: 'Wim Wenders', genre: 'Drama', runtime: 145, accent: '#e2a35e', poster: 'ROAD / 84', description: 'A mysterious drifter walks back into his family and toward the landscape of his past.' },
+  { title: 'Perfect Days', year: 2023, director: 'Wim Wenders', genre: 'Slice of life', runtime: 123, accent: '#8ba9a3', poster: 'TOKYO / 23', description: 'Routine becomes a quiet form of freedom for a Tokyo public toilet cleaner.' },
+  { title: 'The Red Shoes', year: 1948, director: 'Michael Powell', genre: 'Musical', runtime: 133, accent: '#c8493e', poster: 'STAGE / 48', description: 'Art, desire, and ambition collide behind the velvet curtain of a ballet company.' },
+  { title: 'In the Mood for Love', year: 2000, director: 'Wong Kar-wai', genre: 'Romance', runtime: 98, accent: '#b5473d', poster: 'HK / 00', description: 'Two neighbours in 1960s Hong Kong discover their spouses are having an affair, and slowly grow close.' },
+  { title: 'Stalker', year: 1979, director: 'Andrei Tarkovsky', genre: 'Sci-fi', runtime: 162, accent: '#9aa58d', poster: 'ZONE / 79', description: 'A guide leads two men through a forbidden Zone where a room is said to grant your deepest wish.' },
+  { title: 'Tokyo Story', year: 1953, director: 'Yasujiro Ozu', genre: 'Drama', runtime: 136, accent: '#d9c9a3', poster: 'TOKYO / 53', description: 'An elderly couple visit their grown children in the city and find little time is made for them.' },
+  { title: 'Rear Window', year: 1954, director: 'Alfred Hitchcock', genre: 'Thriller', runtime: 112, accent: '#6f8fa8', poster: 'LENS / 54', description: 'A photographer laid up in his apartment becomes convinced a neighbour has committed a murder.' },
+  { title: 'Drive My Car', year: 2021, director: 'Ryusuke Hamaguchi', genre: 'Drama', runtime: 179, accent: '#a14f38', poster: 'SAAB / 21', description: 'A grieving theatre director rehearses a play while a quiet young driver takes him across Hiroshima.' },
+  { title: 'Cléo from 5 to 7', year: 1962, director: 'Agnès Varda', genre: 'New wave', runtime: 90, accent: '#cfa2a2', poster: 'PARIS / 62', description: 'A singer wanders Paris for two hours while waiting on medical results, seeing the city anew.' },
+];
