@@ -18,24 +18,32 @@ for i in $(seq 1 30); do
 done
 echo "OK  frontend $URL/"
 
-curl -fsS --max-time 10 "$URL/api/health" | grep -q '"status":"ok"' \
-  || fail "/api/health did not return ok"
+# The backend only starts listening after it has connected to MongoDB and
+# seeded the films, so give it time (nginx answers 502 until then).
+for i in $(seq 1 30); do
+  BODY=$(curl -sS --max-time 5 "$URL/api/health" || true)
+  printf '%s' "$BODY" | grep -q '"status":"ok"' && break
+  [ "$i" -eq 30 ] && fail "/api/health did not return ok (last response: $BODY)"
+  sleep 5
+done
 echo "OK  backend /api/health"
 
 USER_NAME="smoke_$(date +%s)$((RANDOM % 1000))"
 PASS="Smoke-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+RESP="$(mktemp)"
+trap 'rm -f "$JAR" "$RESP"' EXIT
+CODE=$(curl -sS -o "$RESP" -w '%{http_code}' --max-time 10 \
   -H 'Content-Type: application/json' \
   -d "{\"username\":\"$USER_NAME\",\"email\":\"$USER_NAME@example.com\",\"password\":\"$PASS\"}" \
   "$URL/api/auth/register")
-[ "$CODE" = "201" ] || fail "register returned HTTP $CODE"
+[ "$CODE" = "201" ] || fail "register returned HTTP $CODE: $(cat "$RESP")"
 echo "OK  register test user (MongoDB write)"
 
-CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -c "$JAR" \
+CODE=$(curl -sS -o "$RESP" -w '%{http_code}' --max-time 10 -c "$JAR" \
   -H 'Content-Type: application/json' \
   -d "{\"username\":\"$USER_NAME\",\"password\":\"$PASS\"}" \
   "$URL/api/auth/login")
-[ "$CODE" = "200" ] || fail "login returned HTTP $CODE"
+[ "$CODE" = "200" ] || fail "login returned HTTP $CODE: $(cat "$RESP")"
 echo "OK  login"
 
 FILMS=$(curl -fsS --max-time 10 -b "$JAR" "$URL/api/films")
