@@ -1,0 +1,6 @@
+# Only needed when running Terraform by hand. Jenkins passes these itself.
+# Copy to terraform.tfvars (git-ignored) and edit.
+aws_region       = "ap-south-1"
+instance_type    = "t3.micro"
+ssh_allowed_cidr = "203.0.113.10/32"   # NCC public IP: curl -s https://api.ipify.org
+ssh_public_key   = "ssh-ed25519 AAAA... cinevault-jenkins"

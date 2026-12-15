@@ -1,0 +1,117 @@
+# GitHub Actions checks for CineVault.
+# Runs on every push and pull request. Jenkins (CI on the NCC machine and the
+# cinevault-cd job) stays the main pipeline; these checks catch broken builds
+# and broken deployment files before Jenkins picks them up.
+name: Checks
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app-build:
+    name: App build (Node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            Backend/package-lock.json
+            Frontend/package-lock.json
+
+      - name: Backend - install
+        working-directory: Backend
+        run: npm ci
+
+      - name: Backend - syntax check
+        working-directory: Backend
+        run: find src -name '*.js' -print0 | xargs -0 -n1 node --check
+
+      - name: Frontend - install
+        working-directory: Frontend
+        run: npm ci
+
+      - name: Frontend - build
+        working-directory: Frontend
+        run: npm run build
+
+  compose-smoke:
+    name: Docker Compose stack + smoke test
+    runs-on: ubuntu-latest
+    needs: app-build
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create .env with a throwaway JWT secret
+        run: echo "JWT_SECRET=$(openssl rand -hex 48)" > .env
+
+      - name: Build and start MongoDB, backend and frontend
+        run: docker compose up -d --build --wait --wait-timeout 180
+
+      - name: Smoke test (frontend, health, register, login, films)
+        run: bash deploy/scripts/smoke-test.sh http://localhost:8081
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs --tail 100
+
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v
+
+  deploy-files:
+    name: Terraform, Ansible and Compose validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+
+      - name: Terraform fmt
+        working-directory: deploy/terraform
+        run: terraform fmt -check -recursive -diff
+
+      - name: Terraform validate
+        working-directory: deploy/terraform
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Ansible syntax check
+        working-directory: deploy/ansible
+        env:
+          ANSIBLE_CONFIG: ansible.cfg
+        run: |
+          pip install --quiet ansible-core
+          ansible-playbook --syntax-check -i inventory.ini.example playbook.yml
+
+      - name: Production Compose file
+        working-directory: deploy
+        env:
+          DOCKERHUB_NAMESPACE: example
+          IMAGE_TAG: test
+          JWT_SECRET: ci-placeholder-secret-at-least-32-bytes-long
+          CLIENT_ORIGIN: http://localhost
+        run: docker compose -f compose.prod.yaml config --quiet
+
+      - name: ShellCheck
+        run: shellcheck deploy/scripts/*.sh
