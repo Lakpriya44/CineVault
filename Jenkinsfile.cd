@@ -1,0 +1,265 @@
+// CineVault - Continuous Deployment pipeline (Jenkins job: cinevault-cd)
+//
+// Docker Hub -> Terraform (AWS EC2) -> Ansible (Docker + Compose) -> smoke test
+//
+// The CI job triggers this job with IMAGE_TAG and SOURCE_COMMIT. CI is a
+// separate job, so a failure here never fails CI.
+//
+// Jenkins credentials this file expects (Manage Jenkins > Credentials):
+//   dockerhub-creds       Username with password  Docker Hub user + access token
+//   aws-credentials       Username with password  AWS access key ID + secret access key
+//   cinevault-ssh         SSH Username with private key  user "ubuntu" + private key
+//   cinevault-jwt-secret  Secret text             JWT secret, 32+ characters
+// Change the IDs in the environment block below if yours differ.
+// See deploy/README.md.
+
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        timeout(time: 45, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+
+    parameters {
+        string(name: 'IMAGE_TAG', defaultValue: '', description: 'Image tag from CI. Empty = short commit hash.')
+        string(name: 'SOURCE_COMMIT', defaultValue: '', description: 'Git commit from CI. Empty = latest commit of the branch.')
+        choice(name: 'ACTION', choices: ['deploy', 'destroy'], description: 'deploy = publish + provision + configure + deploy. destroy = delete all AWS resources.')
+        string(name: 'DOCKERHUB_NAMESPACE', defaultValue: '', description: 'Docker Hub user or org. Empty = the user in the dockerhub-creds credential.')
+        string(name: 'AWS_REGION', defaultValue: 'ap-south-1', description: 'AWS region.')
+        string(name: 'INSTANCE_TYPE', defaultValue: 't3.micro', description: 'EC2 instance type (t3.micro or t2.micro are free-tier eligible).')
+        string(name: 'SSH_ALLOWED_CIDR', defaultValue: '', description: 'Who may SSH to the VM. Empty = this machine\'s public IP /32.')
+        booleanParam(name: 'DESTROY_ON_FAILURE', defaultValue: false, description: 'Delete the AWS resources if the deployment fails.')
+    }
+
+    environment {
+        DOCKERHUB_CREDS   = 'dockerhub-creds'
+        AWS_CREDS         = 'aws-credentials'
+        SSH_CREDS         = 'cinevault-ssh'
+        JWT_CREDS         = 'cinevault-jwt-secret'
+        TF_DIR            = 'deploy/terraform'
+        ANSIBLE_DIR       = 'deploy/ansible'
+        ANSIBLE_CONFIG    = "${WORKSPACE}/deploy/ansible/ansible.cfg"
+        TF_IN_AUTOMATION  = 'true'
+        TF_INPUT          = '0'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    if (params.SOURCE_COMMIT?.trim()) {
+                        sh "git checkout --force ${params.SOURCE_COMMIT.trim()}"
+                    }
+                    env.GIT_SHA     = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                    env.IMAGE_TAG_V = params.IMAGE_TAG?.trim() ?: env.GIT_SHA.take(7)
+                    currentBuild.description = "${params.ACTION} ${env.IMAGE_TAG_V}"
+                }
+                echo "Commit: ${env.GIT_SHA}  Image tag: ${env.IMAGE_TAG_V}"
+            }
+        }
+
+        stage('Check tools') {
+            steps {
+                sh '''
+                    set -e
+                    docker --version
+                    docker compose version
+                    terraform version
+                    ansible-playbook --version | head -1
+                '''
+                script { withAws {
+                    sh '''
+                        set -e
+                        aws --version
+                        aws sts get-caller-identity --query '{Account:Account, Arn:Arn}' --output table
+                    '''
+                } }
+            }
+        }
+
+        stage('Build images') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                // Same Dockerfiles CI used; layers are cached on this machine,
+                // so this reuses what CI built for the same commit.
+                withCredentials([usernamePassword(credentialsId: env.DOCKERHUB_CREDS, usernameVariable: 'DH_USER', passwordVariable: 'DH_TOKEN')]) {
+                    script {
+                        env.DH_NS = params.DOCKERHUB_NAMESPACE?.trim() ?: env.DH_USER
+                    }
+                }
+                sh '''
+                    set -e
+                    for svc in backend frontend; do
+                      dir=$( [ "$svc" = backend ] && echo Backend || echo Frontend )
+                      docker build \
+                        --label org.opencontainers.image.revision="$GIT_SHA" \
+                        -t "$DH_NS/cinevault-$svc:$IMAGE_TAG_V" \
+                        -t "$DH_NS/cinevault-$svc:latest" \
+                        "$dir"
+                    done
+                '''
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                withCredentials([usernamePassword(credentialsId: env.DOCKERHUB_CREDS, usernameVariable: 'DH_USER', passwordVariable: 'DH_TOKEN')]) {
+                    sh '''
+                        set -e
+                        echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
+                        for svc in backend frontend; do
+                          docker push "$DH_NS/cinevault-$svc:$IMAGE_TAG_V"
+                          docker push "$DH_NS/cinevault-$svc:latest"
+                        done
+                    '''
+                }
+            }
+            post { always { sh 'docker logout || true' } }
+        }
+
+        stage('Terraform: provision AWS') {
+            steps {
+                script { withAws {
+                withCredentials([sshUserPrivateKey(credentialsId: env.SSH_CREDS, keyFileVariable: 'SSH_KEY', usernameVariable: 'SSH_USER')]) {
+                    script {
+                        env.TF_STAGE_REACHED = 'true'
+                        env.SSH_CIDR = params.SSH_ALLOWED_CIDR?.trim() ?: sh(
+                            script: 'ip=$(curl -fsS --max-time 10 https://api.ipify.org || true); [ -n "$ip" ] && echo "$ip/32" || echo "*"',
+                            returnStdout: true).trim()
+                    }
+                    dir(env.TF_DIR) {
+                        sh '''
+                            set -e
+                            # State is kept outside the workspace so a wiped workspace
+                            # never loses track of the EC2 instance.
+                            STATE_DIR="$HOME/.cinevault-tfstate"
+                            mkdir -p "$STATE_DIR" "$HOME/.terraform.d/plugin-cache"
+                            export TF_PLUGIN_CACHE_DIR="$HOME/.terraform.d/plugin-cache"
+
+                            ssh-keygen -y -f "$SSH_KEY" > vm_key.pub
+                            cat > ci.auto.tfvars <<EOF
+aws_region       = "$AWS_REGION"
+instance_type    = "$INSTANCE_TYPE"
+ssh_allowed_cidr = "$SSH_CIDR"
+ssh_public_key   = "$(cat vm_key.pub)"
+EOF
+                            terraform init -reconfigure -backend-config="path=$STATE_DIR/terraform.tfstate"
+                            terraform validate
+
+                            if [ "$ACTION" = "destroy" ]; then
+                              terraform destroy -auto-approve
+                            else
+                              terraform plan -out=tfplan
+                              terraform apply -auto-approve tfplan
+                              terraform output
+                            fi
+                        '''
+                        script {
+                            if (params.ACTION == 'deploy') {
+                                env.VM_IP   = sh(script: 'terraform output -raw public_ip', returnStdout: true).trim()
+                                env.APP_URL = sh(script: 'terraform output -raw app_url', returnStdout: true).trim()
+                            }
+                        }
+                    }
+                }
+                } }
+            }
+        }
+
+        stage('Ansible: configure VM and deploy') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(credentialsId: env.SSH_CREDS, keyFileVariable: 'SSH_KEY', usernameVariable: 'SSH_USER'),
+                    string(credentialsId: env.JWT_CREDS, variable: 'JWT_SECRET')
+                ]) {
+                    dir(env.ANSIBLE_DIR) {
+                        sh '''
+                            set -e
+                            umask 077
+                            printf '[cinevault]\\n%s ansible_user=%s\\n' "$VM_IP" "$SSH_USER" > inventory.ini
+
+                            # Secrets go in a private vars file, not on the command line.
+                            python3 - > vars.json <<'PY'
+import json, os
+print(json.dumps({
+    "dockerhub_namespace": os.environ["DH_NS"],
+    "image_tag": os.environ["IMAGE_TAG_V"],
+    "source_commit": os.environ["GIT_SHA"],
+    "jwt_secret": os.environ["JWT_SECRET"],
+    "client_origin": os.environ["APP_URL"],
+}))
+PY
+                            trap 'rm -f vars.json' EXIT
+                            ansible-playbook -i inventory.ini --private-key "$SSH_KEY" -e @vars.json playbook.yml
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Verify public URL') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                sh 'bash deploy/scripts/smoke-test.sh "$APP_URL"'
+            }
+        }
+    }
+
+    post {
+        success {
+            script {
+                if (params.ACTION == 'deploy') {
+                    writeFile file: 'deploy-info.txt', text: """CineVault deployment
+URL:        ${env.APP_URL}
+Public IP:  ${env.VM_IP}
+Image tag:  ${env.IMAGE_TAG_V}
+Commit:     ${env.GIT_SHA}
+Images:     ${env.DH_NS}/cinevault-backend:${env.IMAGE_TAG_V}, ${env.DH_NS}/cinevault-frontend:${env.IMAGE_TAG_V}
+"""
+                    archiveArtifacts artifacts: 'deploy-info.txt'
+                    currentBuild.description = "${env.IMAGE_TAG_V} -> ${env.APP_URL}"
+                    echo "CineVault is live: ${env.APP_URL}"
+                } else {
+                    echo 'AWS resources destroyed.'
+                }
+            }
+        }
+        failure {
+            script {
+                if (params.ACTION == 'deploy' && params.DESTROY_ON_FAILURE && env.TF_STAGE_REACHED == 'true') {
+                    echo 'Deployment failed and DESTROY_ON_FAILURE is set: deleting AWS resources.'
+                    withAws {
+                    withCredentials([sshUserPrivateKey(credentialsId: env.SSH_CREDS, keyFileVariable: 'SSH_KEY', usernameVariable: 'SSH_USER')]) {
+                        dir(env.TF_DIR) {
+                            sh 'terraform destroy -auto-approve || echo "Destroy failed: run the job with ACTION=destroy."'
+                        }
+                    }
+                    }
+                } else if (env.TF_STAGE_REACHED == 'true') {
+                    echo 'Deployment failed. EC2 instance is kept for debugging. Run with ACTION=destroy to remove it.'
+                }
+            }
+        }
+        cleanup {
+            sh 'rm -f deploy/terraform/vm_key.pub deploy/terraform/tfplan deploy/ansible/vars.json || true'
+        }
+    }
+}
+
+// AWS keys from the Jenkins credential, exposed the way Terraform and the
+// AWS CLI expect them.
+def withAws(Closure body) {
+    withCredentials([usernamePassword(credentialsId: env.AWS_CREDS,
+                                      usernameVariable: 'AWS_ACCESS_KEY_ID',
+                                      passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+        withEnv(["AWS_DEFAULT_REGION=${params.AWS_REGION}"]) {
+            body()
+        }
+    }
+}

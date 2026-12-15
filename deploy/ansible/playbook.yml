@@ -1,0 +1,185 @@
+# Configures the AWS EC2 server and deploys CineVault from Docker Hub images.
+#
+# Required extra vars (Jenkins passes them):
+#   dockerhub_namespace, image_tag, jwt_secret, client_origin
+# Optional: app_port (80), source_commit
+- name: Configure EC2 server and deploy CineVault
+  hosts: cinevault
+  become: true
+  gather_facts: false
+
+  vars:
+    app_dir: /opt/cinevault
+    app_port: 80
+    source_commit: unknown
+    swap_file: /swapfile
+    swap_size_mb: 2048
+
+  pre_tasks:
+    - name: Wait for SSH on the new server
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Wait for cloud-init to finish (it holds the apt lock on first boot)
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+      failed_when: false
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Check required variables
+      ansible.builtin.assert:
+        that:
+          - dockerhub_namespace | default('') | length > 0
+          - image_tag | default('') | length > 0
+          - jwt_secret | default('') | length >= 32
+          - client_origin | default('') | length > 0
+        fail_msg: "dockerhub_namespace, image_tag, jwt_secret (32+ chars) and client_origin are required."
+        quiet: true
+
+  tasks:
+    # --- Swap: gives MongoDB room on a 1 GiB instance ---------------------------
+    - name: Check for swap file
+      ansible.builtin.stat:
+        path: "{{ swap_file }}"
+      register: swap_stat
+
+    - name: Create and enable swap
+      when: not swap_stat.stat.exists
+      block:
+        - name: Allocate swap file
+          ansible.builtin.command: "fallocate -l {{ swap_size_mb }}M {{ swap_file }}"
+        - name: Secure swap file
+          ansible.builtin.file:
+            path: "{{ swap_file }}"
+            mode: "0600"
+        - name: Format swap file
+          ansible.builtin.command: "mkswap {{ swap_file }}"
+        - name: Enable swap
+          ansible.builtin.command: "swapon {{ swap_file }}"
+
+    - name: Keep swap after reboot
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        line: "{{ swap_file }} none swap sw 0 0"
+
+    # --- Docker Engine + Compose plugin from Docker's apt repository -------
+    - name: Install apt prerequisites
+      ansible.builtin.apt:
+        name: [ca-certificates, curl]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create apt keyrings directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Add Docker GPG key
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: "0644"
+
+    - name: Add Docker apt repository
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb [arch={{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}
+          signed-by=/etc/apt/keyrings/docker.asc]
+          https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
+        filename: docker
+        state: present
+
+    - name: Install Docker Engine and Compose plugin
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+        update_cache: true
+
+    - name: Start Docker on boot
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Let the admin user run docker
+      ansible.builtin.user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: true
+
+    # --- Application -------------------------------------------------------
+    - name: Create app directory
+      ansible.builtin.file:
+        path: "{{ app_dir }}"
+        state: directory
+        mode: "0750"
+
+    - name: Copy Compose file
+      ansible.builtin.copy:
+        src: ../compose.prod.yaml
+        dest: "{{ app_dir }}/compose.yaml"
+        mode: "0640"
+
+    - name: Write .env (secrets stay on the server, readable by root only)
+      ansible.builtin.copy:
+        dest: "{{ app_dir }}/.env"
+        mode: "0600"
+        content: |
+          DOCKERHUB_NAMESPACE={{ dockerhub_namespace }}
+          IMAGE_TAG={{ image_tag }}
+          SOURCE_COMMIT={{ source_commit }}
+          JWT_SECRET={{ jwt_secret }}
+          CLIENT_ORIGIN={{ client_origin }}
+          APP_PORT={{ app_port }}
+      no_log: true
+
+    - name: Pull images from Docker Hub
+      ansible.builtin.command: docker compose pull
+      args:
+        chdir: "{{ app_dir }}"
+      register: pull
+      changed_when: "'Pulled' in pull.stderr or 'Pulled' in pull.stdout"
+      retries: 3
+      delay: 10
+      until: pull.rc == 0
+
+    - name: Start the stack
+      ansible.builtin.command: docker compose up -d --remove-orphans --wait --wait-timeout 180
+      args:
+        chdir: "{{ app_dir }}"
+      changed_when: true
+
+    - name: Remove unused old images
+      ansible.builtin.command: docker image prune -f
+      changed_when: false
+
+    - name: Check backend health from inside the server
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ app_port }}/api/health"
+        return_content: true
+      register: health
+      retries: 12
+      delay: 5
+      until: health.status == 200
+
+    - name: Show running containers
+      ansible.builtin.command: docker compose ps
+      args:
+        chdir: "{{ app_dir }}"
+      register: ps
+      changed_when: false
+
+    - name: Deployment summary
+      ansible.builtin.debug:
+        msg:
+          - "Image tag: {{ image_tag }} (commit {{ source_commit }})"
+          - "{{ ps.stdout_lines }}"
